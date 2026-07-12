@@ -42,7 +42,9 @@ import {
   Eye,
   EyeOff,
   Github,
-  StickyNote
+  StickyNote,
+  BatteryCharging,
+  Droplet
 } from 'lucide-react';
 import { auth, db } from './firebase';
 import { 
@@ -2835,6 +2837,36 @@ function TypingText({ phrases }: { phrases: string[] }) {
   );
 }
 
+const BrakeDiscIcon = ({ className, strokeWidth = 1.5 }: { className?: string, strokeWidth?: number }) => (
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={strokeWidth} strokeLinecap="round" strokeLinejoin="round" className={className}>
+    <circle cx="12" cy="12" r="9.25" />
+    <circle cx="12" cy="12" r="5.5" strokeDasharray="2.4 2.6" />
+    <circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none" />
+    <circle cx="12" cy="5.75" r="0.9" fill="currentColor" stroke="none" />
+    <circle cx="17.3" cy="9" r="0.9" fill="currentColor" stroke="none" />
+    <circle cx="15.3" cy="15.4" r="0.9" fill="currentColor" stroke="none" />
+    <circle cx="8.7" cy="15.4" r="0.9" fill="currentColor" stroke="none" />
+    <circle cx="6.7" cy="9" r="0.9" fill="currentColor" stroke="none" />
+    <path d="M15.3 3.4 A9.25 9.25 0 0 1 20.6 8.7 L16.9 9.9 A5.5 5.5 0 0 0 14 6.7 Z" fill="currentColor" stroke="none" />
+  </svg>
+);
+
+const TireIcon = ({ className, strokeWidth = 1.5 }: { className?: string, strokeWidth?: number }) => (
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={strokeWidth} strokeLinecap="round" strokeLinejoin="round" className={className}>
+    <circle cx="12" cy="12" r="9.25" />
+    <circle cx="12" cy="12" r="4.25" />
+    <circle cx="12" cy="12" r="1" fill="currentColor" stroke="none" />
+    {Array.from({ length: 12 }).map((_, i) => {
+      const angle = (i * 30 * Math.PI) / 180;
+      const x1 = 12 + 7.4 * Math.cos(angle);
+      const y1 = 12 + 7.4 * Math.sin(angle);
+      const x2 = 12 + 9.25 * Math.cos(angle);
+      const y2 = 12 + 9.25 * Math.sin(angle);
+      return <line key={i} x1={x1} y1={y1} x2={x2} y2={y2} />;
+    })}
+  </svg>
+);
+
 function LandingPageView({ setView, handleLogin }: { setView: (v: any) => void, handleLogin: () => void }) {
   const [activeTab, setActiveTab] = useState(0);
   const [activeFaq, setActiveFaq] = useState<number | null>(null);
@@ -3093,33 +3125,32 @@ function LandingPageView({ setView, handleLogin }: { setView: (v: any) => void, 
             <h2 className="text-5xl font-black text-white tracking-tighter italic uppercase">Need Parts Fast?</h2>
             <p className="text-slate-400 text-lg max-w-2xl mx-auto">Get OEM parts delivered to your breakdown site or garage in record time.</p>
           </div>
-          
-          <div className="grid md:grid-cols-4 gap-8">
+
+          <div className="grid sm:grid-cols-2 md:grid-cols-4 gap-8">
             {[
-              { label: "Brake Pads", img: "/src/assets/images/regenerated_image_1777804406500.jpg" },
-              { label: "Tires", img: "/src/assets/images/regenerated_image_1777804407560.png" },
-              { label: "Batteries", img: "/src/assets/images/regenerated_image_1777804408922.webp" },
-              { label: "Flow", img: "/src/assets/images/regenerated_image_1777804410904.jpg" }
+              { label: "Brake Pads", desc: "Ceramic & semi-metallic rotors", Icon: BrakeDiscIcon, from: "from-rose-500", to: "to-orange-500", glow: "shadow-rose-500/30" },
+              { label: "Tires", desc: "All-season & performance treads", Icon: TireIcon, from: "from-sky-500", to: "to-brand-600", glow: "shadow-sky-500/30" },
+              { label: "Batteries", desc: "Maintenance-free 12V power", Icon: BatteryCharging, from: "from-emerald-500", to: "to-teal-500", glow: "shadow-emerald-500/30" },
+              { label: "Engine Oil", desc: "Full & semi-synthetic blends", Icon: Droplet, from: "from-amber-500", to: "to-yellow-500", glow: "shadow-amber-500/30" }
             ].map((p, i) => (
-              <motion.div 
+              <motion.div
                 key={i}
                 whileHover={{ y: -10 }}
-                className="bg-white/5 border border-white/10 p-6 rounded-[2.5rem] backdrop-blur-sm group cursor-pointer"
+                onClick={() => setView('shop')}
+                className="bg-white/5 border border-white/10 p-8 rounded-[2.5rem] backdrop-blur-sm group cursor-pointer flex flex-col items-center text-center"
               >
-                <div className="aspect-square rounded-3xl overflow-hidden mb-6 bg-white flex items-center justify-center p-4 shadow-[inset_0_2px_20px_rgba(0,0,0,0.1)] relative overflow-hidden">
-                  <div className="absolute inset-0 bg-gradient-to-tr from-slate-100 to-white" />
-                  <img 
-                    src={p.img} 
-                    className="relative z-10 max-w-full max-h-full object-contain transition-transform duration-500 group-hover:scale-110 mix-blend-multiply" 
-                    referrerPolicy="no-referrer" 
-                    onError={(e) => {
-                      (e.target as HTMLImageElement).src = `https://images.unsplash.com/photo-1486262715619-67b85e0b08d3?auto=format&fit=crop&q=60&w=800`;
-                    }} 
-                  />
+                <div className={cn(
+                  "aspect-square w-full rounded-3xl overflow-hidden mb-6 flex items-center justify-center bg-gradient-to-br relative",
+                  p.from, p.to
+                )}>
+                  <div className="absolute inset-0 bg-black/10" />
+                  <div className={cn("absolute inset-0 opacity-0 group-hover:opacity-100 blur-2xl transition-opacity duration-500 bg-gradient-to-br", p.from, p.to)} />
+                  <p.Icon className={cn("relative z-10 h-16 w-16 text-white drop-shadow-lg transition-transform duration-500 group-hover:scale-110", p.glow)} strokeWidth={1.5} />
                 </div>
                 <p className="text-xl font-black text-white italic uppercase tracking-tighter">{p.label}</p>
+                <p className="mt-2 text-xs text-slate-400 font-medium">{p.desc}</p>
                 <button className="mt-4 text-[10px] font-black uppercase tracking-widest text-brand-400 group-hover:text-brand-300 flex items-center gap-1 mx-auto">
-                  Browse Catalog <ArrowRight className="h-3 w-3" />
+                  Browse Catalog <ArrowRight className="h-3 w-3 transition-transform group-hover:translate-x-1" />
                 </button>
               </motion.div>
             ))}
