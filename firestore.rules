@@ -98,7 +98,10 @@ service cloud.firestore {
 
     match /mechanics/{mechanicId} {
       allow read: if true;
-      allow write: if isAdmin();
+      allow create, delete: if isAdmin();
+      allow update: if isAdmin() ||
+        (isOwner(mechanicId) && isMechanic() &&
+         incoming().diff(existing()).affectedKeys().hasOnly(['location', 'isLive', 'lastLocationUpdate', 'availability']));
     }
 
     match /spare_parts/{partId} {

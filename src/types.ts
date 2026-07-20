@@ -26,6 +26,9 @@ export interface LocationData {
   address?: string;
   state?: string;
   country?: string;
+  accuracy?: number;
+  heading?: number | null;
+  speed?: number | null;
 }
 
 export type RequestStatus = 'pending' | 'assigned' | 'in-progress' | 'arrived' | 'completed' | 'cancelled';
@@ -80,4 +83,8 @@ export interface Mechanic {
   availability: 'available' | 'busy' | 'offline';
   phone: string;
   location?: LocationData;
+  isLive?: boolean;
+  lastLocationUpdate?: string;
+  email?: string;
+  hasAccount?: boolean;
 }

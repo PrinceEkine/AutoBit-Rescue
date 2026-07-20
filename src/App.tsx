@@ -43,6 +43,10 @@ import {
   EyeOff,
   Github,
   StickyNote,
+  Radio,
+  Crosshair,
+  Navigation as NavigationIcon,
+  Gauge,
   BatteryCharging,
   Droplet
 } from 'lucide-react';
@@ -79,9 +83,10 @@ import { WhatsAppService } from './services/whatsappService';
 import Markdown from 'react-markdown';
 
 // --- Leaflet Map ---
-import { MapContainer, TileLayer, Marker, Popup, useMap } from 'react-leaflet';
+import { MapContainer, TileLayer, Marker, Popup, useMap, useMapEvents, Circle, Polyline } from 'react-leaflet';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
+import { useLiveLocation, useLiveLocationBroadcast, distanceKm, formatDistance } from './lib/geolocation';
 
 // Fix for default marker icon in leaflet with React
 // @ts-ignore
@@ -515,9 +520,10 @@ export default function App() {
   const [user, setUser] = useState<FirebaseUser | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [loading, setLoading] = useState(true);
-  const [view, setView] = useState<'home' | 'request' | 'history' | 'admin' | 'chat' | 'mechanics' | 'shop' | 'landing' | 'privacy' | 'terms' | 'premium' | 'settings' | 'map'>('landing');
+  const [view, setView] = useState<'home' | 'request' | 'history' | 'admin' | 'chat' | 'mechanics' | 'shop' | 'landing' | 'privacy' | 'terms' | 'premium' | 'settings' | 'map' | 'mechanic'>('landing');
   const [requests, setRequests] = useState<ServiceRequest[]>([]);
   const [mechanics, setMechanics] = useState<Mechanic[]>([]);
+  const [mechanicTrails, setMechanicTrails] = useState<Record<string, [number, number][]>>({});
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
   const [authModalMode, setAuthModalMode] = useState<'login' | 'signup'>('login');
@@ -559,10 +565,12 @@ export default function App() {
       if (user) {
         // Use onSnapshot for real-time profile updates
         unsubscribeProfile = onSnapshot(doc(db, 'users', user.uid), async (userDoc) => {
+          let loadedProfile: UserProfile;
           if (userDoc.exists()) {
-            setProfile(userDoc.data() as UserProfile);
+            loadedProfile = userDoc.data() as UserProfile;
+            setProfile(loadedProfile);
           } else {
-            const newProfile: UserProfile = {
+            loadedProfile = {
               uid: user.uid,
               email: user.email || '',
               displayName: user.displayName || 'User',
@@ -570,10 +578,10 @@ export default function App() {
               isOnline: false,
               createdAt: new Date().toISOString()
             };
-            await setDoc(doc(db, 'users', user.uid), newProfile);
-            setProfile(newProfile);
+            await setDoc(doc(db, 'users', user.uid), loadedProfile);
+            setProfile(loadedProfile);
           }
-          setView(prev => (prev === 'landing' ? 'home' : prev));
+          setView(prev => (prev === 'landing' ? (loadedProfile.role === 'mechanic' ? 'mechanic' : 'home') : prev));
         });
       } else {
         if (unsubscribeProfile) unsubscribeProfile();
@@ -638,6 +646,21 @@ export default function App() {
         return { uid: doc.id, ...data } as Mechanic;
       });
       setMechanics(ms);
+
+      // Track a short breadcrumb trail per mechanic so live movement is visible on the map.
+      setMechanicTrails(prev => {
+        const next = { ...prev };
+        for (const m of ms) {
+          if (!m.location) continue;
+          const point: [number, number] = [m.location.latitude, m.location.longitude];
+          const existingTrail = next[m.uid] || [];
+          const lastPoint = existingTrail[existingTrail.length - 1];
+          if (!lastPoint || lastPoint[0] !== point[0] || lastPoint[1] !== point[1]) {
+            next[m.uid] = [...existingTrail, point].slice(-25);
+          }
+        }
+        return next;
+      });
     }, (error) => {
       handleFirestoreError(error, OperationType.LIST, 'mechanics');
     });
@@ -695,6 +718,12 @@ export default function App() {
                 {user && (
                   <>
                     <button onClick={() => setView('history')} className={cn("text-sm font-medium transition-colors", view === 'history' ? "text-brand-600" : "text-slate-600 dark:text-slate-400 hover:text-brand-600")}>My Requests</button>
+                    {profile?.role === 'mechanic' && (
+                      <button onClick={() => setView('mechanic')} className="text-sm font-bold uppercase tracking-widest bg-blue-600/10 text-blue-600 px-3 py-1 rounded-lg hover:bg-blue-600 hover:text-white transition-all flex items-center gap-2">
+                        <Radio className="h-4 w-4" />
+                        My Jobs
+                      </button>
+                    )}
                     {(profile?.role === 'admin' || profile?.role === 'staff') && (
                       <button onClick={() => setView('admin')} className="text-sm font-bold uppercase tracking-widest bg-brand-600/10 text-brand-600 px-3 py-1 rounded-lg hover:bg-brand-600 hover:text-white transition-all flex items-center gap-2">
                         <ShieldCheck className="h-4 w-4" />
@@ -780,6 +809,9 @@ export default function App() {
                   <>
                     <button onClick={() => { setView('settings'); setIsMenuOpen(false); }} className="text-left py-2 font-medium">Profile Settings</button>
                     <button onClick={() => { setView('history'); setIsMenuOpen(false); }} className="text-left py-2 font-medium">My Requests</button>
+                    {profile?.role === 'mechanic' && (
+                      <button onClick={() => { setView('mechanic'); setIsMenuOpen(false); }} className="text-left py-2 font-bold text-blue-600 uppercase tracking-widest">My Jobs</button>
+                    )}
                     {(profile?.role === 'admin' || profile?.role === 'staff') && (
                       <button onClick={() => { setView('admin'); setIsMenuOpen(false); }} className="text-left py-2 font-bold text-brand-600 uppercase tracking-widest">Management</button>
                     )}
@@ -797,11 +829,11 @@ export default function App() {
         {view === 'landing' && <LandingPageView setView={setView} handleLogin={handleLogin} />}
         {view === 'home' && <HomeView setView={setView} user={user} handleLogin={handleLogin} currency={currency} profile={profile} />}
         {view === 'request' && <RequestFormView setView={setView} user={user} />}
-        {view === 'history' && <HistoryView requests={requests} user={user} profile={profile} currency={currency} mechanics={mechanics} />}
-        {view === 'map' && <PublicMapView requests={requests} mechanics={mechanics} />}
+        {view === 'history' && <HistoryView requests={requests} user={user} profile={profile} currency={currency} mechanics={mechanics} mechanicTrails={mechanicTrails} />}
+        {view === 'map' && <PublicMapView requests={requests} mechanics={mechanics} mechanicTrails={mechanicTrails} />}
         {view === 'admin' && (
-          (profile?.role === 'admin' || profile?.role === 'staff') 
-            ? <StaffPortal requests={requests} mechanics={mechanics} currency={currency} profile={profile} />
+          (profile?.role === 'admin' || profile?.role === 'staff')
+            ? <StaffPortal requests={requests} mechanics={mechanics} currency={currency} profile={profile} mechanicTrails={mechanicTrails} />
             : <div className="max-w-md mx-auto py-20 text-center space-y-6">
                 <div className="w-20 h-20 bg-red-100 dark:bg-red-900/20 rounded-full flex items-center justify-center mx-auto">
                   <ShieldCheck className="h-10 w-10 text-red-600" />
@@ -812,6 +844,18 @@ export default function App() {
                   <Button onClick={() => setView('home')} variant="ghost">Back to Home</Button>
                   <Button onClick={handleLogin}>Staff Sign In</Button>
                 </div>
+              </div>
+        )}
+        {view === 'mechanic' && (
+          profile?.role === 'mechanic'
+            ? <MechanicDashboardView user={user} profile={profile} mechanics={mechanics} requests={requests} />
+            : <div className="max-w-md mx-auto py-20 text-center space-y-6">
+                <div className="w-20 h-20 bg-red-100 dark:bg-red-900/20 rounded-full flex items-center justify-center mx-auto">
+                  <ShieldCheck className="h-10 w-10 text-red-600" />
+                </div>
+                <h2 className="text-3xl font-black italic uppercase italic tracking-tighter">Access Restricted</h2>
+                <p className="text-slate-500 font-medium">This dashboard is only available to registered mechanics.</p>
+                <Button onClick={() => setView('home')} variant="ghost">Back to Home</Button>
               </div>
         )}
         {view === 'mechanics' && <MechanicManagementView mechanics={mechanics} profile={profile} />}
@@ -962,10 +1006,62 @@ function HomeView({ setView, user, handleLogin, currency, profile }: { setView: 
   );
 }
 
+function AutoCenter({ position, active }: { position: { lat: number, lng: number } | null, active: boolean }) {
+  const map = useMap();
+  useEffect(() => {
+    if (active && position) {
+      map.setView([position.lat, position.lng], Math.max(map.getZoom(), 15));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [position?.lat, position?.lng, active]);
+  return null;
+}
+
+function LocationPickerMap({ position, onChange, followLive }: { position: { lat: number, lng: number } | null, onChange: (lat: number, lng: number) => void, followLive: boolean }) {
+  function ClickHandler() {
+    useMapEvents({
+      click(e) {
+        onChange(e.latlng.lat, e.latlng.lng);
+      }
+    });
+    return null;
+  }
+
+  const center: [number, number] = position ? [position.lat, position.lng] : [4.8156, 7.0498];
+
+  return (
+    <div className="h-56 rounded-2xl overflow-hidden border-2 border-slate-100 dark:border-slate-800 relative">
+      <MapContainer center={center} zoom={position ? 16 : 12} className="h-full w-full z-0">
+        <TileLayer attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>' url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" />
+        <ClickHandler />
+        <AutoCenter position={position} active={followLive} />
+        {position && (
+          <Marker
+            position={[position.lat, position.lng]}
+            draggable
+            eventHandlers={{
+              dragend: (e) => {
+                const latlng = (e.target as L.Marker).getLatLng();
+                onChange(latlng.lat, latlng.lng);
+              }
+            }}
+          />
+        )}
+      </MapContainer>
+      <div className="absolute bottom-2 left-2 right-2 bg-white/90 dark:bg-slate-900/90 backdrop-blur px-3 py-1.5 rounded-lg text-[9px] font-black uppercase tracking-widest text-slate-500 text-center pointer-events-none z-[1000]">
+        Tap the map or drag the pin to fine-tune your exact location
+      </div>
+    </div>
+  );
+}
+
 function RequestFormView({ setView, user }: { setView: (v: any) => void, user: any }) {
   const [loading, setLoading] = useState(false);
   const [step, setStep] = useState(1);
   const [location, setLocation] = useState<{ lat: number, lng: number } | null>(null);
+  const [manualPin, setManualPin] = useState(false);
+  const lastGeocodedRef = useRef<{ lat: number, lng: number } | null>(null);
+  const { position: livePosition, error: gpsError } = useLiveLocation(true);
   const [formData, setFormData] = useState({
     name: '',
     make: '',
@@ -988,34 +1084,52 @@ function RequestFormView({ setView, user }: { setView: (v: any) => void, user: a
     "Coolant Leakage"
   ];
 
-  useEffect(() => {
-    if (navigator.geolocation) {
-      navigator.geolocation.getCurrentPosition(async (pos) => {
-        const { latitude, longitude } = pos.coords;
-        setLocation({ lat: latitude, lng: longitude });
-        
-        // Reverse Geocoding to autofill address
-        try {
-          const res = await fetch(`https://nominatim.openstreetmap.org/reverse?format=json&lat=${latitude}&lon=${longitude}&zoom=18&addressdetails=1`);
-          const data = await res.json();
-          if (data && data.address) {
-            const neighborhood = data.address.suburb || data.address.neighbourhood || data.address.residential || data.address.city_district || "";
-            const road = data.address.road || "";
-            const houseNumber = data.address.house_number || "";
-            
-            setFormData(prev => ({
-              ...prev,
-              address: neighborhood ? `${neighborhood}${road ? ', ' + road : ''}${houseNumber ? ' No. ' + houseNumber : ''}` : (road || prev.address)
-            }));
-          }
-        } catch (err) {
-          console.warn("Reverse geocoding failed", err);
-        }
-      }, (err) => {
-        console.warn("Geolocation denied", err);
-      });
+  const reverseGeocode = async (lat: number, lng: number) => {
+    try {
+      const res = await fetch(`https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lng}&zoom=18&addressdetails=1`);
+      const data = await res.json();
+      if (data && data.address) {
+        const neighborhood = data.address.suburb || data.address.neighbourhood || data.address.residential || data.address.city_district || "";
+        const road = data.address.road || "";
+        const houseNumber = data.address.house_number || "";
+
+        setFormData(prev => ({
+          ...prev,
+          address: neighborhood ? `${neighborhood}${road ? ', ' + road : ''}${houseNumber ? ' No. ' + houseNumber : ''}` : (road || prev.address)
+        }));
+      }
+    } catch (err) {
+      console.warn("Reverse geocoding failed", err);
     }
-  }, []);
+  };
+
+  // Keep following the live GPS fix (movement) until the user manually drops/drags a pin.
+  useEffect(() => {
+    if (!livePosition || manualPin) return;
+    const { latitude, longitude } = livePosition;
+    setLocation({ lat: latitude, lng: longitude });
+
+    const last = lastGeocodedRef.current;
+    const movedFar = !last || distanceKm({ latitude: last.lat, longitude: last.lng }, { latitude, longitude }) * 1000 > 25;
+    if (movedFar) {
+      lastGeocodedRef.current = { lat: latitude, lng: longitude };
+      reverseGeocode(latitude, longitude);
+    }
+  }, [livePosition, manualPin]);
+
+  const handlePinChange = (lat: number, lng: number) => {
+    setManualPin(true);
+    setLocation({ lat, lng });
+    lastGeocodedRef.current = { lat, lng };
+    reverseGeocode(lat, lng);
+  };
+
+  const handleUseLiveGps = () => {
+    setManualPin(false);
+    if (livePosition) {
+      setLocation({ lat: livePosition.latitude, lng: livePosition.longitude });
+    }
+  };
 
   const totalSteps = user ? 3 : 4;
 
@@ -1257,11 +1371,27 @@ function RequestFormView({ setView, user }: { setView: (v: any) => void, user: a
                   </label>
                 </div>
 
-                <div className="flex items-center gap-2 p-3 bg-slate-100 dark:bg-slate-800 rounded-xl w-fit">
-                  <div className={cn("w-2 h-2 rounded-full", location ? "bg-green-500 shadow-[0_0_10px_rgba(34,197,94,0.5)]" : "bg-amber-500")} />
-                  <span className="text-[10px] font-black uppercase tracking-widest text-slate-500">
-                    {location ? `GPS: ${location.lat.toFixed(4)}, ${location.lng.toFixed(4)}` : "Acquiring GPS Signal..."}
-                  </span>
+                <div className="space-y-3">
+                  <label className="text-xs font-black uppercase tracking-widest text-slate-400">Pin Your Exact Location</label>
+                  <LocationPickerMap position={location} onChange={handlePinChange} followLive={!manualPin} />
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div className="flex items-center gap-2 p-3 bg-slate-100 dark:bg-slate-800 rounded-xl w-fit">
+                      <div className={cn(
+                        "w-2 h-2 rounded-full",
+                        !location ? "bg-amber-500" : manualPin ? "bg-blue-500" : "bg-green-500 shadow-[0_0_10px_rgba(34,197,94,0.5)] animate-pulse"
+                      )} />
+                      <span className="text-[10px] font-black uppercase tracking-widest text-slate-500">
+                        {location ? `${manualPin ? 'Pinned' : 'Live GPS'}: ${location.lat.toFixed(4)}, ${location.lng.toFixed(4)}` : "Acquiring GPS Signal..."}
+                      </span>
+                    </div>
+                    {manualPin && (
+                      <Button type="button" variant="ghost" size="sm" onClick={handleUseLiveGps} className="text-[10px] font-black uppercase tracking-widest">
+                        <Crosshair className="mr-1 h-3 w-3" />
+                        Use Live GPS
+                      </Button>
+                    )}
+                  </div>
+                  {gpsError && <p className="text-[10px] font-bold text-amber-600">{gpsError}</p>}
                 </div>
               </motion.div>
             )}
@@ -1348,7 +1478,61 @@ function RequestFormView({ setView, user }: { setView: (v: any) => void, user: a
   );
 }
 
-function HistoryView({ requests, user, profile, currency, mechanics }: { requests: ServiceRequest[], user: FirebaseUser | null, profile: UserProfile | null, currency: any, mechanics: Mechanic[] }) {
+function LiveJobTrackingMap({ request, mechanic, trail }: { request: ServiceRequest, mechanic: Mechanic, trail: [number, number][] }) {
+  if (!mechanic.location) return null;
+  const dist = distanceKm(mechanic.location, request.location);
+  const bounds: [[number, number], [number, number]] = [
+    [mechanic.location.latitude, mechanic.location.longitude],
+    [request.location.latitude, request.location.longitude]
+  ];
+
+  return (
+    <div className="rounded-2xl overflow-hidden border border-slate-100 dark:border-slate-800 relative">
+      <div className="h-56 relative">
+        <MapContainer bounds={bounds} boundsOptions={{ padding: [40, 40] }} className="h-full w-full z-0" scrollWheelZoom={false}>
+          <TileLayer attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>' url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" />
+          {trail.length > 1 && (
+            <Polyline positions={trail} pathOptions={{ color: '#2563eb', weight: 3, opacity: 0.6, dashArray: '4 6' }} />
+          )}
+          <Polyline
+            positions={[[mechanic.location.latitude, mechanic.location.longitude], [request.location.latitude, request.location.longitude]]}
+            pathOptions={{ color: '#94a3b8', weight: 2, dashArray: '2 8' }}
+          />
+          <Marker
+            position={[mechanic.location.latitude, mechanic.location.longitude]}
+            icon={L.divIcon({
+              html: `<div class="bg-blue-600 p-1.5 rounded-lg shadow-lg border-2 border-white transform -translate-x-1/2 -translate-y-1/2"><svg class="w-3 h-3 text-white" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"></path></svg></div>`,
+              className: '',
+              iconSize: [28, 28],
+              iconAnchor: [14, 14]
+            })}
+          />
+          <Marker
+            position={[request.location.latitude, request.location.longitude]}
+            icon={L.divIcon({
+              html: `<div class="bg-brand-600 p-1.5 rounded-lg shadow-lg border-2 border-white transform -translate-x-1/2 -translate-y-1/2"><svg class="w-3 h-3 text-white" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path></svg></div>`,
+              className: '',
+              iconSize: [28, 28],
+              iconAnchor: [14, 14]
+            })}
+          />
+        </MapContainer>
+        <div className="absolute top-3 left-3 bg-white/95 dark:bg-slate-900/95 backdrop-blur px-3 py-1.5 rounded-xl shadow-lg z-[1000] flex items-center gap-2">
+          {mechanic.isLive ? (
+            <span className="flex items-center gap-1 text-[10px] font-black uppercase text-green-600">
+              <Radio className="h-3 w-3 animate-pulse" /> Live
+            </span>
+          ) : (
+            <span className="text-[10px] font-black uppercase text-slate-400">Last known position</span>
+          )}
+          <span className="text-[10px] font-black uppercase text-slate-500">&middot; {formatDistance(dist)} away</span>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function HistoryView({ requests, user, profile, currency, mechanics, mechanicTrails }: { requests: ServiceRequest[], user: FirebaseUser | null, profile: UserProfile | null, currency: any, mechanics: Mechanic[], mechanicTrails: Record<string, [number, number][]> }) {
   return (
     <div className="space-y-8">
       <div>
@@ -1447,6 +1631,13 @@ function HistoryView({ requests, user, profile, currency, mechanics }: { request
                         )}
                       </div>
                     )}
+
+                    {req.mechanicId && (req.status === 'assigned' || req.status === 'in-progress') && (() => {
+                      const mech = mechanics.find(m => m.uid === req.mechanicId);
+                      return mech?.location ? (
+                        <LiveJobTrackingMap request={req} mechanic={mech} trail={mechanicTrails[mech.uid] || []} />
+                      ) : null;
+                    })()}
                   </div>
                 )}
 
@@ -1466,7 +1657,7 @@ function HistoryView({ requests, user, profile, currency, mechanics }: { request
   );
 }
 
-function AdminMapView({ requests, mechanics }: { requests: ServiceRequest[], mechanics: Mechanic[] }) {
+function AdminMapView({ requests, mechanics, mechanicTrails }: { requests: ServiceRequest[], mechanics: Mechanic[], mechanicTrails: Record<string, [number, number][]> }) {
   // Center map on Port Harcourt
   const defaultCenter: [number, number] = [4.8156, 7.0498];
 
@@ -1569,18 +1760,29 @@ function AdminMapView({ requests, mechanics }: { requests: ServiceRequest[], mec
           </Marker>
         ))}
 
+        {/* Live movement trails */}
+        {mechanics.filter(m => m.isLive).map(mech => (
+          mechanicTrails[mech.uid] && mechanicTrails[mech.uid].length > 1 && (
+            <Polyline
+              key={`trail-${mech.uid}`}
+              positions={mechanicTrails[mech.uid]}
+              pathOptions={{ color: '#2563eb', weight: 3, opacity: 0.6, dashArray: '4 6' }}
+            />
+          )
+        ))}
+
         {/* Mechanics Markers */}
         {mechanics.filter(m => m.location && m.availability !== 'offline').map(mech => (
-          <Marker 
-            key={mech.uid} 
+          <Marker
+            key={mech.uid}
             position={[mech.location?.latitude || 0, mech.location?.longitude || 0]}
             icon={mechanicIcon}
           >
             <Popup>
                <div className="p-4 min-w-[200px] space-y-3">
                 <div className="flex items-center gap-3">
-                  <img 
-                    src={mech.photoUrl || `https://images.unsplash.com/photo-1615906659123-265b676994ad?auto=format&fit=crop&q=80&w=50`} 
+                  <img
+                    src={mech.photoUrl || `https://images.unsplash.com/photo-1615906659123-265b676994ad?auto=format&fit=crop&q=80&w=50`}
                     className="w-10 h-10 rounded-full object-cover border-2 border-brand-500"
                     referrerPolicy="no-referrer"
                   />
@@ -1588,6 +1790,11 @@ function AdminMapView({ requests, mechanics }: { requests: ServiceRequest[], mec
                     <p className="text-[10px] font-black uppercase text-brand-600 tracking-widest mb-1">Mechanic Pro</p>
                     <h4 className="font-black text-lg leading-tight uppercase italic">{mech.name}</h4>
                   </div>
+                  {mech.isLive && (
+                    <span className="ml-auto flex items-center gap-1 bg-blue-600 text-white text-[8px] font-black uppercase px-2 py-1 rounded-full animate-pulse">
+                      <Radio className="h-2.5 w-2.5" /> Live
+                    </span>
+                  )}
                 </div>
 
                 <div className="space-y-1">
@@ -1598,6 +1805,12 @@ function AdminMapView({ requests, mechanics }: { requests: ServiceRequest[], mec
                     ))}
                    </div>
                 </div>
+
+                {typeof mech.location?.speed === 'number' && mech.location.speed > 0 && (
+                  <div className="flex items-center gap-1 text-[10px] font-bold text-slate-500">
+                    <Gauge className="h-3 w-3" /> Moving at {Math.round((mech.location.speed || 0) * 3.6)} km/h
+                  </div>
+                )}
 
                 <div className="bg-green-500/10 border border-green-500/20 p-2 rounded-lg flex items-center justify-between">
                   <p className="text-[10px] font-black uppercase text-green-600">Availability</p>
@@ -1612,7 +1825,7 @@ function AdminMapView({ requests, mechanics }: { requests: ServiceRequest[], mec
   );
 }
 
-function StaffPortal({ requests, mechanics, currency, profile }: { requests: ServiceRequest[], mechanics: Mechanic[], currency: any, profile: UserProfile | null }) {
+function StaffPortal({ requests, mechanics, currency, profile, mechanicTrails }: { requests: ServiceRequest[], mechanics: Mechanic[], currency: any, profile: UserProfile | null, mechanicTrails: Record<string, [number, number][]> }) {
   const [activeTab, setActiveTab] = useState<'dispatch' | 'map' | 'shifts' | 'users' | 'inventory'>('dispatch');
   const [selectedRequest, setSelectedRequest] = useState<ServiceRequest | null>(null);
   const [selectedMechanicId, setSelectedMechanicId] = useState('');
@@ -2345,7 +2558,7 @@ function StaffPortal({ requests, mechanics, currency, profile }: { requests: Ser
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -10 }}
           >
-            <AdminMapView requests={requests} mechanics={mechanics} />
+            <AdminMapView requests={requests} mechanics={mechanics} mechanicTrails={mechanicTrails} />
           </motion.div>
         )}
       </AnimatePresence>
@@ -2353,14 +2566,174 @@ function StaffPortal({ requests, mechanics, currency, profile }: { requests: Ser
   );
 }
 
+function MechanicDashboardView({ user, profile, mechanics, requests }: { user: FirebaseUser | null, profile: UserProfile | null, mechanics: Mechanic[], requests: ServiceRequest[] }) {
+  const [isLive, setIsLive] = useState(false);
+  const mechanicRecord = mechanics.find(m => m.uid === user?.uid);
+  const { position, error } = useLiveLocationBroadcast(user?.uid, isLive);
+
+  const myJobs = requests.filter(r => r.mechanicId === user?.uid && r.status !== 'completed' && r.status !== 'cancelled');
+
+  // Stop broadcasting if the mechanic navigates away while still live.
+  useEffect(() => {
+    return () => setIsLive(false);
+  }, []);
+
+  const updateJobStatus = async (requestId: string, status: RequestStatus) => {
+    try {
+      await updateDoc(doc(db, 'requests', requestId), { status, updatedAt: new Date().toISOString() });
+    } catch (err) {
+      console.error("Failed to update job status", err);
+      handleFirestoreError(err, OperationType.UPDATE, `requests/${requestId}`);
+    }
+  };
+
+  if (!mechanicRecord) {
+    return (
+      <div className="max-w-md mx-auto py-20 text-center space-y-6">
+        <div className="w-20 h-20 bg-amber-100 dark:bg-amber-900/20 rounded-full flex items-center justify-center mx-auto">
+          <User className="h-10 w-10 text-amber-600" />
+        </div>
+        <h2 className="text-3xl font-black italic uppercase tracking-tighter">Profile Not Linked</h2>
+        <p className="text-slate-500 font-medium">Your account isn't linked to a mechanic profile yet. Ask an admin to link your login in Team Management.</p>
+      </div>
+    );
+  }
+
+  const mapCenter: [number, number] = position
+    ? [position.latitude, position.longitude]
+    : mechanicRecord.location
+      ? [mechanicRecord.location.latitude, mechanicRecord.location.longitude]
+      : [4.8156, 7.0498];
+
+  return (
+    <div className="space-y-8">
+      <div className="flex flex-col md:flex-row md:items-end justify-between gap-6">
+        <div>
+          <h2 className="text-5xl font-black tracking-tighter italic uppercase leading-none">
+            My <span className="text-brand-600">Jobs</span>
+          </h2>
+          <p className="text-slate-500 mt-2 font-medium">Go live to broadcast your real device GPS so dispatch and customers can see you moving toward the job.</p>
+        </div>
+        <Button
+          onClick={() => setIsLive(v => !v)}
+          variant={isLive ? 'danger' : 'primary'}
+          size="lg"
+          className="rounded-2xl font-black uppercase tracking-widest"
+        >
+          <Radio className={cn("mr-2 h-5 w-5", isLive && "animate-pulse")} />
+          {isLive ? 'Go Offline' : 'Go Live'}
+        </Button>
+      </div>
+
+      {error && isLive && (
+        <div className="p-4 bg-amber-50 dark:bg-amber-900/10 border border-amber-200 dark:border-amber-900/30 rounded-2xl text-xs font-bold text-amber-700 dark:text-amber-400">
+          {error} — enable location permissions on this device to broadcast your position.
+        </div>
+      )}
+
+      <Card className="h-80 rounded-[2rem] border-4 border-white dark:border-slate-800 shadow-xl relative overflow-hidden">
+        <MapContainer center={mapCenter} zoom={14} className="h-full w-full z-0">
+          <TileLayer attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>' url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" />
+          <AutoCenter position={position ? { lat: position.latitude, lng: position.longitude } : null} active={isLive} />
+          {position && (
+            <>
+              <Circle
+                center={[position.latitude, position.longitude]}
+                radius={Math.max(position.accuracy, 10)}
+                pathOptions={{ color: '#2563eb', fillColor: '#2563eb', fillOpacity: 0.12, weight: 1 }}
+              />
+              <Marker
+                position={[position.latitude, position.longitude]}
+                icon={L.divIcon({
+                  html: `<div class="relative w-4 h-4"><div class="absolute -inset-2 bg-blue-500/30 rounded-full animate-ping"></div><div class="relative w-4 h-4 bg-blue-600 rounded-full border-2 border-white shadow-lg"></div></div>`,
+                  className: '',
+                  iconSize: [16, 16],
+                  iconAnchor: [8, 8]
+                })}
+              />
+            </>
+          )}
+          {myJobs.map(job => (
+            <Marker
+              key={job.id}
+              position={[job.location.latitude, job.location.longitude]}
+              icon={L.divIcon({
+                html: `<div class="bg-brand-600 p-1.5 rounded-lg shadow-lg border-2 border-white transform -translate-x-1/2 -translate-y-1/2"><svg class="w-3 h-3 text-white" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path></svg></div>`,
+                className: '',
+                iconSize: [28, 28],
+                iconAnchor: [14, 14]
+              })}
+            >
+              <Popup><div className="p-2 text-xs font-bold">{job.customerName}</div></Popup>
+            </Marker>
+          ))}
+        </MapContainer>
+        <div className="absolute top-4 left-4 bg-white/95 dark:bg-slate-900/95 backdrop-blur px-4 py-2 rounded-xl shadow-xl z-[1000] flex items-center gap-2">
+          <div className={cn("w-2 h-2 rounded-full", isLive ? "bg-green-500 animate-pulse" : "bg-slate-300")} />
+          <span className="text-[10px] font-black uppercase tracking-widest text-slate-500">{isLive ? "Broadcasting live position" : "Offline"}</span>
+        </div>
+      </Card>
+
+      <div className="space-y-4">
+        <h3 className="text-xl font-black uppercase tracking-tighter">Assigned Jobs ({myJobs.length})</h3>
+        {myJobs.length === 0 ? (
+          <Card className="p-12 text-center dark:bg-slate-900 dark:border-slate-800">
+            <History className="h-12 w-12 text-slate-300 mx-auto mb-4" />
+            <p className="text-slate-500">No active jobs assigned right now.</p>
+          </Card>
+        ) : (
+          <div className="grid gap-4">
+            {myJobs.map(job => {
+              const dist = position ? distanceKm(position, job.location) : mechanicRecord.location ? distanceKm(mechanicRecord.location, job.location) : null;
+              return (
+                <Card key={job.id} className="p-6 dark:bg-slate-900 dark:border-slate-800">
+                  <div className="flex flex-col md:flex-row justify-between gap-4">
+                    <div>
+                      <div className="flex items-center gap-2 mb-2 flex-wrap">
+                        <span className={cn(
+                          "px-2 py-1 rounded text-[10px] font-bold uppercase tracking-wider",
+                          job.status === 'assigned' ? "bg-blue-600 text-white" :
+                          job.status === 'in-progress' ? "bg-indigo-100 text-indigo-700" :
+                          "bg-green-600 text-white"
+                        )}>{job.status}</span>
+                        {job.isEmergency && <span className="bg-red-100 text-red-700 px-2 py-1 rounded text-[10px] font-bold uppercase">Emergency</span>}
+                        {dist !== null && <span className="text-[10px] font-black uppercase text-slate-500">{formatDistance(dist)} away</span>}
+                      </div>
+                      <h4 className="font-bold text-lg">{job.customerName} &mdash; {job.carDetails.year} {job.carDetails.make} {job.carDetails.model}</h4>
+                      <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">{job.description}</p>
+                      <p className="text-xs text-slate-400 mt-2">{job.location.address}</p>
+                    </div>
+                    <div className="flex flex-col gap-2 min-w-[160px]">
+                      <a href={`tel:${job.customerPhone}`} className="text-xs font-bold text-brand-600 flex items-center gap-1">
+                        <Phone className="h-3 w-3" /> {job.customerPhone}
+                      </a>
+                      <Button size="sm" variant="secondary" disabled={job.status === 'in-progress'} onClick={() => updateJobStatus(job.id!, 'in-progress')}>On My Way</Button>
+                      <Button size="sm" variant="secondary" disabled={job.status === 'arrived'} onClick={() => updateJobStatus(job.id!, 'arrived')}>Arrived</Button>
+                      <Button size="sm" variant="primary" onClick={() => updateJobStatus(job.id!, 'completed')}>Complete</Button>
+                    </div>
+                  </div>
+                </Card>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function MechanicManagementView({ mechanics, profile }: { mechanics: Mechanic[], profile: UserProfile | null }) {
   const [isAdding, setIsAdding] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [createLogin, setCreateLogin] = useState(true);
   const [formData, setFormData] = useState({
     name: '',
     phone: '',
     skills: '',
     photoUrl: '',
-    availability: 'available' as const
+    availability: 'available' as const,
+    email: '',
+    password: ''
   });
 
   const handleAddMechanic = async (e: React.FormEvent) => {
@@ -2369,20 +2742,56 @@ function MechanicManagementView({ mechanics, profile }: { mechanics: Mechanic[],
       alert("Unauthorized: Only admins can add mechanics.");
       return;
     }
+    setIsSubmitting(true);
     try {
-      const newMechanicRef = doc(collection(db, 'mechanics'));
-      await setDoc(newMechanicRef, {
+      const mechanicPayload = {
         name: formData.name,
         phone: formData.phone,
         skills: formData.skills.split(',').map(s => s.trim()),
         photoUrl: formData.photoUrl || `https://images.unsplash.com/photo-1615906659123-265b676994ad?auto=format&fit=crop&q=80&w=200`,
-        availability: formData.availability,
-        uid: newMechanicRef.id
-      });
+        availability: formData.availability
+      };
+
+      if (createLogin) {
+        if (!formData.email || !formData.password) {
+          alert("Email and password are required to create a mechanic login.");
+          setIsSubmitting(false);
+          return;
+        }
+        // Doc ID must match the auth UID so the mechanic can self-broadcast their live GPS location.
+        const { getSecondaryAuth } = await import('./firebase');
+        const secondaryAuth = getSecondaryAuth();
+        const userCredential = await createUserWithEmailAndPassword(secondaryAuth, formData.email, formData.password);
+        const uid = userCredential.user.uid;
+
+        await setDoc(doc(db, 'users', uid), {
+          uid,
+          email: formData.email.toLowerCase(),
+          displayName: formData.name,
+          role: 'mechanic',
+          isOnline: false,
+          createdAt: new Date().toISOString()
+        });
+        await setDoc(doc(db, 'mechanics', uid), {
+          ...mechanicPayload,
+          uid,
+          email: formData.email.toLowerCase(),
+          hasAccount: true,
+          isLive: false
+        });
+        await signOut(secondaryAuth);
+      } else {
+        const newMechanicRef = doc(collection(db, 'mechanics'));
+        await setDoc(newMechanicRef, { ...mechanicPayload, uid: newMechanicRef.id, hasAccount: false });
+      }
+
       setIsAdding(false);
-      setFormData({ name: '', phone: '', skills: '', photoUrl: '', availability: 'available' });
+      setFormData({ name: '', phone: '', skills: '', photoUrl: '', availability: 'available', email: '', password: '' });
     } catch (error) {
       console.error("Failed to add mechanic", error);
+      alert("Failed to add mechanic: " + (error as Error).message);
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
@@ -2431,7 +2840,34 @@ function MechanicManagementView({ mechanics, profile }: { mechanics: Mechanic[],
                   <label className="text-sm font-medium">Photo URL (optional)</label>
                   <Input placeholder="https://..." value={formData.photoUrl} onChange={e => setFormData({...formData, photoUrl: e.target.value})} />
                 </div>
-                <Button type="submit" className="w-full">Save Mechanic</Button>
+
+                <div className="flex items-center gap-2 p-3 bg-blue-50 dark:bg-blue-900/10 rounded-xl border border-blue-100 dark:border-blue-900/20">
+                  <input
+                    type="checkbox"
+                    id="create-login"
+                    className="h-4 w-4 rounded"
+                    checked={createLogin}
+                    onChange={e => setCreateLogin(e.target.checked)}
+                  />
+                  <label htmlFor="create-login" className="text-xs font-bold text-blue-700 dark:text-blue-400 cursor-pointer">
+                    Create a login so this mechanic can broadcast live GPS location
+                  </label>
+                </div>
+
+                {createLogin && (
+                  <>
+                    <div className="space-y-2">
+                      <label className="text-sm font-medium">Login Email</label>
+                      <Input required type="email" value={formData.email} onChange={e => setFormData({...formData, email: e.target.value})} />
+                    </div>
+                    <div className="space-y-2">
+                      <label className="text-sm font-medium">Temporary Password</label>
+                      <Input required type="password" minLength={6} value={formData.password} onChange={e => setFormData({...formData, password: e.target.value})} />
+                    </div>
+                  </>
+                )}
+
+                <Button type="submit" className="w-full" loading={isSubmitting}>Save Mechanic</Button>
               </form>
             </Card>
           </motion.div>
@@ -2456,7 +2892,7 @@ function MechanicManagementView({ mechanics, profile }: { mechanics: Mechanic[],
                   <h4 className="font-bold text-lg">{mechanic.name}</h4>
                   <div className={cn(
                     "w-2 h-2 rounded-full",
-                    mechanic.availability === 'available' ? "bg-green-500" : 
+                    mechanic.availability === 'available' ? "bg-green-500" :
                     mechanic.availability === 'busy' ? "bg-amber-500" : "bg-slate-300"
                   )} />
                 </div>
@@ -2471,11 +2907,16 @@ function MechanicManagementView({ mechanics, profile }: { mechanics: Mechanic[],
                     </span>
                   ))}
                 </div>
+                {mechanic.isLive && (
+                  <div className="flex items-center gap-1 mt-2 text-[10px] font-black uppercase text-green-600">
+                    <Radio className="h-3 w-3 animate-pulse" /> Live tracking
+                  </div>
+                )}
               </div>
             </div>
             <div className="px-6 py-3 bg-slate-50 border-t border-slate-100 flex justify-between items-center">
               <span className="text-[10px] font-bold uppercase text-slate-400 tracking-wider">
-                {mechanic.availability}
+                {mechanic.availability}{!mechanic.hasAccount && ' · no login'}
               </span>
               <Button variant="ghost" size="sm" className="h-8 text-xs">Edit Profile</Button>
             </div>
@@ -3884,9 +4325,72 @@ function SettingsView({ profile }: { profile: UserProfile | null }) {
   );
 }
 
-function PublicMapView({ requests, mechanics }: { requests: ServiceRequest[], mechanics: Mechanic[] }) {
+function LiveSelfMarker({ position, recenterKey }: { position: import('./lib/geolocation').LivePosition | null, recenterKey: number }) {
+  const map = useMap();
+  const [trail, setTrail] = useState<[number, number][]>([]);
+
+  useEffect(() => {
+    if (!position) return;
+    const pt: [number, number] = [position.latitude, position.longitude];
+    setTrail(prev => {
+      const last = prev[prev.length - 1];
+      if (last && last[0] === pt[0] && last[1] === pt[1]) return prev;
+      return [...prev, pt].slice(-40);
+    });
+  }, [position]);
+
+  useEffect(() => {
+    if (recenterKey > 0 && position) {
+      map.flyTo([position.latitude, position.longitude], Math.max(map.getZoom(), 15), { duration: 1 });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [recenterKey]);
+
+  if (!position) return null;
+
+  return (
+    <>
+      <Circle
+        center={[position.latitude, position.longitude]}
+        radius={Math.max(position.accuracy, 10)}
+        pathOptions={{ color: '#3b82f6', fillColor: '#3b82f6', fillOpacity: 0.12, weight: 1 }}
+      />
+      {trail.length > 1 && (
+        <Polyline positions={trail} pathOptions={{ color: '#3b82f6', weight: 3, opacity: 0.7 }} />
+      )}
+      <Marker
+        position={[position.latitude, position.longitude]}
+        icon={L.divIcon({
+          html: `<div class="relative w-4 h-4"><div class="absolute -inset-2 bg-blue-500/30 rounded-full animate-ping"></div><div class="relative w-4 h-4 bg-blue-600 rounded-full border-2 border-white shadow-lg"></div></div>`,
+          className: '',
+          iconSize: [16, 16],
+          iconAnchor: [8, 8]
+        })}
+      >
+        <Popup>
+          <div className="p-2 text-xs font-bold">
+            You are here{typeof position.speed === 'number' && position.speed > 0.3 ? ` · moving ${Math.round(position.speed * 3.6)} km/h` : ''}
+          </div>
+        </Popup>
+      </Marker>
+    </>
+  );
+}
+
+function PublicMapView({ requests, mechanics, mechanicTrails }: { requests: ServiceRequest[], mechanics: Mechanic[], mechanicTrails: Record<string, [number, number][]> }) {
   const activeRequests = requests.filter(r => r.status !== 'completed');
-  
+  const [tracking, setTracking] = useState(false);
+  const [recenterSignal, setRecenterSignal] = useState(0);
+  const { position: myPosition, error: myLocationError } = useLiveLocation(tracking);
+
+  const handleToggleTracking = () => {
+    setTracking(prev => {
+      const next = !prev;
+      if (next) setRecenterSignal(s => s + 1);
+      return next;
+    });
+  };
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-6">
@@ -3896,7 +4400,7 @@ function PublicMapView({ requests, mechanics }: { requests: ServiceRequest[], me
           </h2>
           <p className="text-slate-500 mt-2 font-medium">Real-time status of rescue operations and mobile workshops across the city.</p>
         </div>
-        <div className="flex gap-4">
+        <div className="flex flex-wrap gap-4">
           <div className="flex items-center gap-2 px-4 py-2 bg-slate-100 dark:bg-slate-800 rounded-xl">
              <div className="w-2 h-2 rounded-full bg-red-500 animate-pulse" />
              <span className="text-[10px] font-black uppercase tracking-widest">{activeRequests.length} Active Jobs</span>
@@ -3905,27 +4409,52 @@ function PublicMapView({ requests, mechanics }: { requests: ServiceRequest[], me
              <div className="w-2 h-2 rounded-full bg-green-500" />
              <span className="text-[10px] font-black uppercase tracking-widest">{mechanics.length} Pro-Mechanics</span>
           </div>
+          <Button
+            onClick={handleToggleTracking}
+            variant={tracking ? 'primary' : 'secondary'}
+            size="sm"
+            className="rounded-xl font-black uppercase text-[10px] tracking-widest"
+          >
+            <Crosshair className="mr-2 h-4 w-4" />
+            {tracking ? 'Tracking My Location' : 'Track My Location'}
+          </Button>
         </div>
       </div>
 
+      {myLocationError && tracking && (
+        <div className="p-3 bg-amber-50 dark:bg-amber-900/10 border border-amber-200 dark:border-amber-900/30 rounded-xl text-xs font-bold text-amber-700 dark:text-amber-400">
+          {myLocationError} — enable location permissions to see your live position on the map.
+        </div>
+      )}
+
       <Card className="h-[700px] rounded-[2.5rem] border-4 border-white dark:border-slate-800 shadow-2xl relative overflow-hidden">
-        <MapContainer 
-          center={[4.8156, 7.0498]} 
-          zoom={13} 
+        <MapContainer
+          center={[4.8156, 7.0498]}
+          zoom={13}
           className="h-full w-full z-0"
         >
           <TileLayer
             attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
             url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
           />
-          
+
+          {tracking && <LiveSelfMarker position={myPosition} recenterKey={recenterSignal} />}
+
+          {mechanics.filter(m => m.isLive && mechanicTrails[m.uid]?.length > 1).map(mech => (
+            <Polyline
+              key={`trail-${mech.uid}`}
+              positions={mechanicTrails[mech.uid]}
+              pathOptions={{ color: '#2563eb', weight: 3, opacity: 0.6, dashArray: '4 6' }}
+            />
+          ))}
+
           {mechanics.map((mechanic) => (
             mechanic.location && (
-              <Marker 
-                key={mechanic.uid} 
+              <Marker
+                key={mechanic.uid}
                 position={[mechanic.location.latitude, mechanic.location.longitude]}
                 icon={L.divIcon({
-                  html: `<div class="bg-blue-600 p-2 rounded-lg shadow-lg border-2 border-white transform -translate-x-1/2 -translate-y-1/2"><svg class="w-4 h-4 text-white" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"></path></svg></div>`,
+                  html: `<div class="relative"><div class="bg-blue-600 p-2 rounded-lg shadow-lg border-2 border-white transform -translate-x-1/2 -translate-y-1/2"><svg class="w-4 h-4 text-white" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"></path></svg></div>${mechanic.isLive ? '<div class="absolute -top-1 -right-1 -translate-x-1/2 w-3 h-3 bg-green-400 rounded-full border-2 border-white animate-pulse"></div>' : ''}</div>`,
                   className: '',
                   iconSize: [32, 32],
                   iconAnchor: [16, 16]
@@ -3933,7 +4462,10 @@ function PublicMapView({ requests, mechanics }: { requests: ServiceRequest[], me
               >
                 <Popup className="custom-popup">
                   <div className="p-2 min-w-[150px]">
-                    <p className="text-[10px] font-black uppercase text-blue-600 mb-1">Mobile Workshop</p>
+                    <p className="text-[10px] font-black uppercase text-blue-600 mb-1 flex items-center gap-2">
+                      Mobile Workshop
+                      {mechanic.isLive && <span className="bg-green-500 text-white px-1.5 py-0.5 rounded-full text-[8px] animate-pulse">LIVE</span>}
+                    </p>
                     <p className="font-bold text-sm">{mechanic.name}</p>
                     <div className="flex items-center gap-1 mt-1">
                       <Star className="h-3 w-3 text-amber-500 fill-current" />
